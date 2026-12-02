@@ -9,6 +9,7 @@
   color: var(--ink);
   background: var(--paper);
   font-synthesis: none;
+  --sidebar-width: 252px;
   --accent: var(--brand-accent, #126b61);
   --ink: #243b33;
   --muted: #526458;
@@ -409,8 +410,8 @@ fieldset {
   min-height: 100vh;
 }
 .sidebar {
-  width: 252px;
-  min-width: 252px;
+  width: var(--sidebar-width);
+  min-width: var(--sidebar-width);
   position: fixed;
   overflow-y: auto;
   inset: 0 auto 0 0;
@@ -515,8 +516,8 @@ fieldset {
   font-size: 0.667rem;
 }
 .main-shell {
-  margin-left: 252px;
-  width: calc(100% - 252px);
+  margin-left: var(--sidebar-width);
+  width: calc(100% - var(--sidebar-width));
   min-height: 100vh;
   display: flex;
   flex-direction: column;
@@ -1786,15 +1787,12 @@ figcaption {
   }
 }
 @media (max-width: 1180px) {
+  :root {
+    --sidebar-width: 218px;
+  }
   .sidebar {
-    width: 218px;
-    min-width: 218px;
     padding-left: 17px;
     padding-right: 17px;
-  }
-  .main-shell {
-    margin-left: 218px;
-    width: calc(100% - 218px);
   }
   .workspace {
     padding: 32px 28px;
@@ -1876,13 +1874,8 @@ figcaption {
   }
 }
 @media (max-width: 900px) {
-  .sidebar {
-    width: 190px;
-    min-width: 190px;
-  }
-  .main-shell {
-    margin-left: 190px;
-    width: calc(100% - 190px);
+  :root {
+    --sidebar-width: 190px;
   }
   .sidebar {
     padding: 27px 12px 0;
@@ -2023,6 +2016,7 @@ figcaption {
 }
 @media (max-width: 650px) {
   :root {
+    --sidebar-width: 0px;
     font-size: 1.067rem;
   }
   .app-shell {
@@ -2842,6 +2836,9 @@ figcaption {
   .camera-modal::backdrop {
     background: #07110de6;
   }
+}
+.release-banner:has(+ .app-shell) {
+  margin-inline-start: var(--sidebar-width);
 }
 .release-banner {
   display: flex;

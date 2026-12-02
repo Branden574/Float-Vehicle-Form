@@ -997,7 +997,34 @@ test('web release offers a safe refresh and confirms the new version on the next
   );
   await page.reload();
   const update = page.getByRole('complementary', { name: 'App update' });
+  async function expectUnobstructedBanner() {
+    await expect(page.getByRole('heading', { name: 'My current checkouts' })).toBeVisible();
+    const sidebar = (await page.locator('.sidebar').boundingBox())!;
+    const banner = (await update.boundingBox())!;
+    const overlapWidth =
+      Math.min(sidebar.x + sidebar.width, banner.x + banner.width) - Math.max(sidebar.x, banner.x);
+    const overlapHeight =
+      Math.min(sidebar.y + sidebar.height, banner.y + banner.height) -
+      Math.max(sidebar.y, banner.y);
+    expect(
+      Math.min(overlapWidth, overlapHeight),
+      'navigation overlaps the update notice',
+    ).toBeLessThanOrEqual(1);
+    const controlsAndCopy = update.locator('strong, p, button');
+    for (const element of await controlsAndCopy.all()) {
+      const unobstructed = await element.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const y = box.top + box.height / 2;
+        return [box.left + 2, box.left + box.width / 2].every((x) =>
+          node.contains(document.elementFromPoint(x, y)),
+        );
+      });
+      expect(unobstructed, await element.innerText()).toBe(true);
+    }
+  }
+
   await expect(update).toContainText('running the latest update');
+  await expectUnobstructedBanner();
   await update.getByRole('button', { name: 'Got it' }).click();
   let next = true;
   await page.route('**/release.json', async (route) => {
@@ -1006,6 +1033,7 @@ test('web release offers a safe refresh and confirms the new version on the next
   });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(update.getByRole('button', { name: 'Refresh now' })).toBeVisible();
+  await expectUnobstructedBanner();
   next = false;
   const navigate = page.waitForNavigation({ waitUntil: 'domcontentloaded' });
   await update.getByRole('button', { name: 'Refresh now' }).click();
