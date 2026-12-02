@@ -5,7 +5,7 @@ import react from '@vitejs/plugin-react';
 
 const release = process.env.VERCEL_DEPLOYMENT_ID || process.env.VERCEL_URL || randomUUID();
 // Advertise a build only after Apple has made it available to staff testers.
-const betaBuild = 23;
+const betaBuild = 25;
 const workspaceContent = JSON.parse(
   readFileSync(new URL('./ios/FleetCheckout/WorkspaceContent.json', import.meta.url), 'utf8'),
 );
