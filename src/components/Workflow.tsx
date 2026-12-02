@@ -14,6 +14,7 @@ import {
   checkoutContext,
   returnContext,
   DraftVault,
+  DraftConflictError,
   type InspectionDraft,
   type DraftSlot,
 } from '../inspectionDraft';
@@ -65,7 +66,14 @@ export function Workflow(props: WorkflowProps) {
     };
   }, [user.id, context, attempt]);
   if (opened?.ready)
-    return <InspectionForm {...props} vault={opened.vault} initial={opened.draft} />;
+    return (
+      <InspectionForm
+        {...props}
+        vault={opened.vault}
+        initial={opened.draft}
+        onReopen={() => setAttempt((a) => a + 1)}
+      />
+    );
   if (opened?.draft)
     return (
       <section className="workflow">
@@ -130,7 +138,8 @@ function InspectionForm({
   onComplete,
   vault,
   initial,
-}: WorkflowProps & { vault: DraftVault; initial?: InspectionDraft }) {
+  onReopen,
+}: WorkflowProps & { vault: DraftVault; initial?: InspectionDraft; onReopen: () => void }) {
   const returning = !!trip;
   const stage = returning ? 'return' : 'checkout';
   const required = [...new Set([...requiredViews, ...(settings.requiredPhotoViews || [])])];
@@ -197,27 +206,42 @@ function InspectionForm({
     slots,
     pending: submission.current,
   });
-  const [saveStatus, setSaveStatus] = useState('Draft saves on this device for 24 hours.');
+  const [saveStatus, setSaveStatus] = useState<{ message: string; recovery?: 'retry' | 'reopen' }>({
+    message: initial ? 'Draft saved on this device.' : 'Changes save on this device for 24 hours.',
+  });
+  const saveNotice = useRef<HTMLDivElement>(null);
   const firstRender = useRef(true);
   const finished = useRef(false);
   const saveSequence = useRef(0);
+  async function saveDraft() {
+    const seq = ++saveSequence.current;
+    setSaveStatus({ message: 'Saving draft…' });
+    try {
+      await vault.save(snapshot());
+      if (seq === saveSequence.current) {
+        setSaveStatus({ message: 'Draft saved on this device for 24 hours.' });
+      }
+      return true;
+    } catch (e) {
+      if (seq === saveSequence.current) {
+        const reason =
+          e instanceof DOMException && e.name === 'QuotaExceededError'
+            ? 'Free some space on this device and retry while the inspection is open.'
+            : errorMessage(e);
+        setSaveStatus({
+          message: 'Draft could not be saved. ' + reason,
+          recovery: e instanceof DraftConflictError ? 'reopen' : 'retry',
+        });
+      }
+      return false;
+    }
+  }
   useEffect(() => {
     if (firstRender.current) {
       firstRender.current = false;
       return;
     }
-    if (finished.current || submission.current) return;
-    const seq = ++saveSequence.current;
-    setSaveStatus('Saving draft…');
-    vault.save(snapshot()).then(
-      () => {
-        if (seq === saveSequence.current) setSaveStatus('Draft saved on this device for 24 hours.');
-      },
-      (e) => {
-        if (seq === saveSequence.current)
-          setSaveStatus('Draft could not be saved: ' + errorMessage(e));
-      },
-    );
+    if (!finished.current && !submission.current) void saveDraft();
   }, [step, due, mileage, confirmed, inspection, slots, uncertain]);
   useEffect(() => {
     const prevent = (event: BeforeUnloadEvent) => {
@@ -269,6 +293,7 @@ function InspectionForm({
     setStep(step + 1);
   }
   async function submit() {
+    const previouslyPending = !!submission.current;
     if (!submission.current) {
       for (let i = 0; i < 3; i++) {
         const issue = validateStep(i);
@@ -321,7 +346,12 @@ function InspectionForm({
     setBusy(true);
     setError('');
     try {
-      await vault.save(snapshot());
+      // A new request may leave this device only after its signed contents and retry key are saved.
+      if (!(await saveDraft())) {
+        if (!previouslyPending) submission.current = null;
+        saveNotice.current?.focus();
+        return;
+      }
       const result = await post<{ trip: Trip }>(
         returning ? `/trips/${trip.id}/return` : '/trips/checkout',
         submission.current.body,
@@ -334,7 +364,7 @@ function InspectionForm({
       showError(errorMessage(error));
       if (error instanceof ApiError && error.status > 0 && error.status < 500) {
         submission.current = null;
-        await vault.save(snapshot()).catch((e) => setSaveStatus(errorMessage(e)));
+        await saveDraft();
         setUncertain(false);
       } else setUncertain(true);
     } finally {
@@ -391,12 +421,10 @@ function InspectionForm({
         className="text-button back-link"
         disabled={busy}
         onClick={async () => {
-          try {
-            await vault.save(snapshot());
-            onClose();
-          } catch (e) {
-            showError(errorMessage(e));
-          }
+          setBusy(true);
+          if (await saveDraft()) onClose();
+          else saveNotice.current?.focus();
+          setBusy(false);
         }}
       >
         <ArrowLeft size={17} /> Save & exit
@@ -410,9 +438,33 @@ function InspectionForm({
             <span className="dot">·</span> VIN •••• {vehicle.vinLast4}
           </p>
         </div>
-        <div className="draft-status">
-          <span className="draft-label">Draft — not submitted</span>
-          <small role="status">{saveStatus}</small>
+        <div className="draft-status" tabIndex={-1} ref={saveNotice}>
+          <span className="draft-label">
+            {uncertain ? 'Submission unconfirmed' : 'Draft — not submitted'}
+          </span>
+          <small role="status">{saveStatus.message}</small>
+          {saveStatus.recovery && (
+            <button
+              type="button"
+              className="button secondary"
+              disabled={busy}
+              onClick={() => {
+                if (saveStatus.recovery === 'reopen') {
+                  if (
+                    window.confirm(
+                      'Discard unsaved changes in this tab and reopen the saved inspection?',
+                    )
+                  )
+                    onReopen();
+                } else {
+                  saveNotice.current?.focus();
+                  void saveDraft();
+                }
+              }}
+            >
+              {saveStatus.recovery === 'reopen' ? 'Reopen saved inspection' : 'Retry saving draft'}
+            </button>
+          )}
         </div>
       </div>
       <ol className="stepper" aria-label="Inspection progress">
@@ -960,7 +1012,7 @@ function InspectionForm({
               <span />
             )}
             {step < 3 ? (
-              <button type="button" className="button primary" onClick={next}>
+              <button type="button" className="button primary" disabled={busy} onClick={next}>
                 Continue <ArrowRight size={18} />
               </button>
             ) : (
@@ -994,9 +1046,6 @@ function InspectionForm({
             <li>Store all four required photos.</li>
             <li>Sign and wait for confirmation.</li>
           </ol>
-          <div className="aside-bottom">
-            <span className="small-dot" /> Your draft is saved on this device.
-          </div>
           <p className="fine">
             Choose Save &amp; exit to continue later. Sign back in with the same account on this
             browser within 24 hours of your last change.

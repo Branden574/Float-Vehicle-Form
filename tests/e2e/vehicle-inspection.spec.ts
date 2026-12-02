@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { login, signOut } from './session';
 
 test('an administrator refers a held vehicle and the assigned reviewer inspects and releases it', async ({
   page,
@@ -57,8 +58,8 @@ test('an administrator refers a held vehicle and the assigned reviewer inspects 
     await page.getByRole('button', { name: 'Request a physical inspection' }).click();
     await expect(page.getByRole('status')).toContainText('Physical inspection requested');
 
-    await localLogin(page.request, 'driver@example.test');
-    await page.reload();
+    await signOut(page);
+    await login(page, 'driver@example.test');
     await expect(
       page.getByRole('heading', { name: 'Vehicles needing a physical inspection' }),
     ).toBeVisible();

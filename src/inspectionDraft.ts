@@ -93,6 +93,12 @@ export async function deleteLocalDrafts(owner: string) {
   }
 }
 
+export class DraftConflictError extends Error {
+  constructor() {
+    super('This draft changed in another tab. Reopen the saved inspection to continue.');
+  }
+}
+
 export class DraftVault {
   private revision?: string;
   private queue: Promise<unknown> = Promise.resolve();
@@ -219,8 +225,10 @@ export class DraftVault {
       const tx = this.db.transaction('drafts', 'readwrite');
       const store = tx.objectStore('drafts');
       const request = store.get(this.id);
+      let conflict = false;
       request.onsuccess = () => {
         if (request.result?.revision !== this.revision) {
+          conflict = true;
           tx.abort();
           return;
         }
@@ -232,8 +240,11 @@ export class DraftVault {
         resolve();
       };
       tx.onabort = () =>
-        reject(tx.error ?? Error('This draft changed in another tab. Reopen it to continue.'));
-      tx.onerror = () => reject(tx.error ?? Error('Device storage is unavailable.'));
+        reject(
+          conflict
+            ? new DraftConflictError()
+            : (tx.error ?? Error('Device storage is unavailable.')),
+        );
     });
   }
   close() {

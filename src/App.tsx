@@ -802,6 +802,8 @@ export default function App() {
             />
           ) : page === 'admin' && user.role === 'admin' ? (
             <Admin
+              trips={trips}
+              onOpenTrip={setDetail}
               settings={settings}
               onSettings={(settings) => accept({ ...session, settings })}
               onChanged={() => void refresh()}

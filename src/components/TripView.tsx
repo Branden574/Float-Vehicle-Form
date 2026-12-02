@@ -114,23 +114,9 @@ export function TripView({
         </div>
       )}
       <div className="trip-detail-actions">
-        <a
-          className="button secondary"
-          href={`/api/trips/${id}/report?stage=checkout`}
-          aria-disabled={downloading}
-          onClick={(e) =>
-            void download(
-              e,
-              `/api/trips/${id}/report?stage=checkout`,
-              data.reportFilenames?.checkout || `fleet-${id}-checkout.pdf`,
-            )
-          }
-        >
-          <Download size={17} /> Checkout PDF
-        </a>
         {trip.returnedAt && (
           <a
-            className="button secondary"
+            className="button primary"
             href={`/api/trips/${id}/report?stage=return`}
             aria-disabled={downloading}
             onClick={(e) =>
@@ -144,6 +130,20 @@ export function TripView({
             <Download size={17} /> Both forms & photos
           </a>
         )}
+        <a
+          className="button secondary"
+          href={`/api/trips/${id}/report?stage=checkout`}
+          aria-disabled={downloading}
+          onClick={(e) =>
+            void download(
+              e,
+              `/api/trips/${id}/report?stage=checkout`,
+              data.reportFilenames?.checkout || `fleet-${id}-checkout.pdf`,
+            )
+          }
+        >
+          <Download size={17} /> {trip.returnedAt ? 'Original checkout PDF' : 'Checkout PDF'}
+        </a>
         {trip.status === 'active' && trip.employeeId === user.id && (
           <button className="button primary" onClick={() => onReturn(trip)}>
             {drafts?.has(returnContext(id)) ? 'Resume return' : 'Return vehicle'}{' '}
@@ -556,7 +556,13 @@ export function TripView({
         <h2>Form notifications</h2>
         {notifications.map((n) => (
           <div className="notification-row" key={n.id}>
-            <span>{n.stage === 'return' ? 'Checkout + check-in' : 'Checkout'} report</span>
+            <span>
+              {n.stage === 'return_review'
+                ? 'Return review request'
+                : n.stage === 'return'
+                  ? 'Checkout + check-in report'
+                  : 'Checkout report'}
+            </span>
             <Status value={n.status} />
             <small>
               {n.error || 'Provider acceptance is separate from confirmed inbox delivery.'}

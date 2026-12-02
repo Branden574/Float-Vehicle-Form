@@ -4,21 +4,8 @@ import { checkControls } from './layout';
 import { readFile } from 'node:fs/promises';
 import { signature } from '../helpers.js';
 
-async function login(page: Page, email = 'admin@example.test') {
-  if (!(await page.getByRole('heading', { name: 'Welcome back' }).isVisible()))
-    await page.goto('/');
-  await page.getByLabel('Work email').fill(email);
-  await page.getByRole('button', { name: 'Use existing password', exact: true }).click();
-  await page.getByLabel('Password', { exact: true }).fill('Local-test-password-123!');
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Find your next vehicle.' })).toBeVisible();
-}
-async function signOut(page: Page) {
-  const button = page.getByRole('button', { name: 'Sign out', exact: true });
-  if (await button.isVisible()) await button.click();
-  else await page.getByRole('button', { name: 'Sign out of shared iPad', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
-}
+import { login, signOut } from './session';
+
 async function draw(page: Page) {
   const canvas = page.locator('canvas:visible').last();
   await canvas.scrollIntoViewIfNeeded();
@@ -221,8 +208,32 @@ test('administrator setup, staff checkout/return, photos, signatures, PDF and sh
       await route.continue();
     }
   });
+  // A failed local transaction must leave the inspection editable and must not send the request.
+  await expect(page.locator('.draft-status')).toContainText('Draft saved on this device');
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      if (this.transaction.db.name === 'fleet-private-inspections' && this.name === 'drafts') {
+        IDBObjectStore.prototype.put = put;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
   await signAndSubmit(page, false, true);
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Draft could not be saved' }),
+  ).toBeVisible();
+  expect(firstRequest).toBe('');
+  await expect(page.getByRole('button', { name: 'Retry submission' })).toHaveCount(0);
+  await expect(page.locator('.workflow-main input[type=checkbox]:visible').first()).toBeEnabled();
+  await page.getByRole('button', { name: 'Retry saving draft' }).click();
+  await expect(page.locator('.draft-status')).toContainText('Draft saved on this device');
+  expect(firstRequest).toBe('');
+  await page.getByRole('button', { name: 'Submit checkout', exact: true }).click();
   await expect(page.getByText('The response was interrupted.', { exact: false })).toBeVisible();
+  await expect(page.locator('.draft-label')).toHaveText('Submission unconfirmed');
   await page.getByRole('button', { name: 'Save & exit' }).click();
   await page.reload();
   await page.getByLabel('Search vehicles', { exact: true }).fill(name);

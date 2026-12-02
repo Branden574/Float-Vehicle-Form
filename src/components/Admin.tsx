@@ -1,8 +1,8 @@
 import { uploadPhoto } from '../api';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Save, ShieldCheck, Upload, X } from 'lucide-react';
 import { api, errorMessage, formatDate, humanize, miles, patch, post } from '../api';
-import type { Overview, Settings, User, Vehicle } from '../types';
+import type { Overview, Settings, Trip, User, Vehicle } from '../types';
 import { Status } from '../App';
 
 type VehicleDraft = Omit<Vehicle, 'id'> & { id?: string };
@@ -19,10 +19,14 @@ const emptyUser: UserDraft = {
   active: true,
 };
 export function Admin({
+  trips,
+  onOpenTrip,
   settings,
   onSettings,
   onChanged,
 }: {
+  trips: Trip[];
+  onOpenTrip: (id: string) => void;
   settings: Settings;
   onSettings: (s: Settings) => void;
   onChanged: () => void;
@@ -181,6 +185,17 @@ export function Admin({
       );
     });
   }
+  const formEmails = useMemo(() => {
+    const notices = overview?.notifications ?? [];
+    const tripsById = new Map(trips.map((trip) => [trip.id, trip]));
+    const checkIns = new Map(notices.filter((n) => n.stage === 'return').map((n) => [n.tripId, n]));
+    return notices.map((notice) => {
+      const trip = tripsById.get(notice.tripId);
+      const checkIn = checkIns.get(notice.tripId);
+      const superseded = notice.stage === 'checkout' && Boolean(trip?.returnedAt || checkIn);
+      return { notice, trip, checkIn, superseded };
+    });
+  }, [overview, trips]);
   const used = overview?.storage.bytes || 0,
     limit = overview?.storage.limitBytes || 1;
   return (
@@ -1069,10 +1084,15 @@ export function Admin({
                 recipient’s mail server accepted it. Check the provider’s records before retrying a
                 delayed or unknown send.
               </p>
-              {overview.notifications.map((n) => (
-                <div className="notification-admin" key={n.id}>
+              {formEmails.map(({ notice: n, trip, checkIn, superseded }) => (
+                <div
+                  className="notification-admin"
+                  key={n.id}
+                  role="group"
+                  aria-labelledby={'form-notice-' + n.id}
+                >
                   <div className="row between">
-                    <strong>
+                    <strong id={'form-notice-' + n.id} tabIndex={-1}>
                       {n.stage === 'return'
                         ? 'Checkout + check-in'
                         : n.stage === 'return_review'
@@ -1082,6 +1102,11 @@ export function Admin({
                     </strong>
                     <Status value={n.status} />
                   </div>
+                  {trip && (
+                    <p>
+                      {trip.vehicleSnapshot.name} · {trip.employeeSnapshot.name}
+                    </p>
+                  )}
                   <p>
                     {!n.deliveries?.length &&
                       `${n.recipients?.join(', ') || 'No recipients configured'} · `}
@@ -1097,9 +1122,10 @@ export function Admin({
                         {delivery.viaLink ? ' · Private download link' : ''} ·{' '}
                         {formatDate(delivery.updatedAt, settings.timezone)}
                       </p>
-                      {['failed', 'bounced', 'suppressed', 'unknown', 'delayed'].includes(
-                        delivery.status,
-                      ) &&
+                      {!superseded &&
+                        ['failed', 'bounced', 'suppressed', 'unknown', 'delayed'].includes(
+                          delivery.status,
+                        ) &&
                         !['pending', 'processing', 'awaiting_review'].includes(n.status) && (
                           <button
                             className="button secondary"
@@ -1134,38 +1160,59 @@ export function Admin({
                       ? ` · Accepted ${formatDate(n.acceptedAt, settings.timezone)}`
                       : ''}
                   </p>
-                  {!['processing', 'pending', 'awaiting_review'].includes(n.status) && (
-                    <button
-                      className="button secondary"
-                      disabled={busy}
-                      onClick={() => {
-                        const resend =
-                          !['failed', 'skipped'].includes(n.status) || n.requiresResendConfirmation;
-                        let reason = '';
-                        if (resend) {
-                          reason =
-                            window.prompt(
-                              'Check provider records before resending. Explain why another copy is needed:',
-                            ) || '';
-                          if (reason.length < 5) return;
-                        }
-                        void perform(async () => {
-                          await post(
-                            `/admin/notifications/${n.id}/retry`,
-                            resend ? { resend: true, reason } : {},
-                          );
-                          setNotice('Notification processed. Check its current status below.');
-                        });
-                      }}
-                    >
-                      {['failed', 'skipped'].includes(n.status)
-                        ? 'Retry notification'
-                        : 'Explicitly resend report'}
-                    </button>
+                  {superseded && (
+                    <>
+                      <p>This checkout email predates the vehicle’s return.</p>
+                      {checkIn ? (
+                        <button
+                          className="button secondary"
+                          onClick={() =>
+                            document.getElementById('form-notice-' + checkIn.id)?.focus()
+                          }
+                        >
+                          View check-in email
+                        </button>
+                      ) : (
+                        <button className="button secondary" onClick={() => onOpenTrip(n.tripId)}>
+                          Open completed trip forms
+                        </button>
+                      )}
+                    </>
                   )}
+                  {!superseded &&
+                    !['processing', 'pending', 'awaiting_review'].includes(n.status) && (
+                      <button
+                        className="button secondary"
+                        disabled={busy}
+                        onClick={() => {
+                          const resend =
+                            !['failed', 'skipped'].includes(n.status) ||
+                            n.requiresResendConfirmation;
+                          let reason = '';
+                          if (resend) {
+                            reason =
+                              window.prompt(
+                                'Check provider records before resending. Explain why another copy is needed:',
+                              ) || '';
+                            if (reason.length < 5) return;
+                          }
+                          void perform(async () => {
+                            await post(
+                              `/admin/notifications/${n.id}/retry`,
+                              resend ? { resend: true, reason } : {},
+                            );
+                            setNotice('Notification processed. Check its current status below.');
+                          });
+                        }}
+                      >
+                        {['failed', 'skipped'].includes(n.status)
+                          ? 'Retry notification'
+                          : 'Explicitly resend report'}
+                      </button>
+                    )}
                 </div>
               ))}
-              {!overview.notifications.length && (
+              {!formEmails.length && (
                 <p className="empty-inline">
                   No notifications yet. Each submitted checkout and return creates one report
                   notification.
