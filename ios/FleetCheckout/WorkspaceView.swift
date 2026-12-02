@@ -327,12 +327,14 @@ struct TripView: View {
           Section("Needs attention") { ForEach(trip.flags, id: \.self) { Text($0) } }
         }
         Section("Forms & evidence") {
-          Button("Checkout form · front, back & photos") { Task { await report("checkout") } }
-            .disabled(busy)
           if trip.returnedAt != nil {
             Button("Both forms · front, back & photos") { Task { await report("return") } }
+              .buttonStyle(.borderedProminent).foregroundStyle(Color("FleetOnAccent"))
               .disabled(busy)
           }
+          Button(trip.returnedAt == nil ? "Checkout form · front, back & photos" : "Original checkout form") {
+            Task { await report("checkout") }
+          }.disabled(busy)
           if busy { ProgressView("Preparing private PDF…") }
           ForEach(detail.photos) { photo in
             Button("\(humanize(photo.stage)) · \(humanize(photo.view)) photo") {

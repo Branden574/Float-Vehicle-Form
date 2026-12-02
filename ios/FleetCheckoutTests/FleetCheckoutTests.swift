@@ -84,6 +84,33 @@ final class FleetCheckoutTests: XCTestCase {
     let dark = try XCTUnwrap(canvas.signatureImage().pngData())
     XCTAssertEqual(light, dark, "The signed PDF must retain black-on-white ink in both themes")
   }
+  func testFormHistoryIdentifiesTheCurrentPacketWithPartialHistory() throws {
+    var trip = try JSONDecoder().decode(Trip.self, from: Data(Self.tripJSON.utf8))
+    func notice(_ stage: String, tripID: String = "trip") -> FormNotice {
+      FormNotice(id: stage + tripID, tripId: tripID, stage: stage, status: "failed",
+                 createdAt: "2026-11-09T12:00:00Z", recipients: [])
+    }
+    let checkout = notice("checkout")
+    let checkIn = notice("return")
+    let review = notice("return_review")
+    let unrelated = notice("return", tripID: "other")
+    let active = FormEmailEntry.history([checkout, unrelated], trips: [trip])[0]
+    XCTAssertFalse(active.historicalCheckout)
+    XCTAssertFalse(active.checkoutNeedsTrip)
+    XCTAssertNil(active.checkInID)
+
+    let unknown = FormEmailEntry.history([checkout], trips: [])[0]
+    XCTAssertTrue(unknown.checkoutNeedsTrip)
+    let pendingReview = FormEmailEntry.history([checkout, review], trips: [])[0]
+    XCTAssertTrue(pendingReview.historicalCheckout)
+    XCTAssertNil(pendingReview.checkInID)
+    let paired = FormEmailEntry.history([checkout, checkIn], trips: [])
+    XCTAssertTrue(paired[0].historicalCheckout)
+    XCTAssertEqual(paired[0].checkInID, checkIn.id)
+    XCTAssertFalse(paired[1].historicalCheckout)
+    trip.returnedAt = "2026-11-09T18:00:00Z"
+    XCTAssertTrue(FormEmailEntry.history([checkout], trips: [trip])[0].historicalCheckout)
+  }
   func testHistoricalTripWithoutCharterLoadsInListAndDetail() throws {
     let oldTrip = Self.tripJSON.replacingOccurrences(of: "\"charter\":\"Testing\",", with: "")
     let list = try JSONDecoder().decode(

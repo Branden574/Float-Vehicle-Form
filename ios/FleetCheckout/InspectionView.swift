@@ -33,6 +33,8 @@ struct InspectionView: View {
   @State private var unlocking = true
   @State private var finished = false
   @State private var draftStatus = "Draft saves on this device for 24 hours."
+  @State private var draftSaveError: String?
+  @State private var confirmUnsavedExit = false
   @State private var signature = ""
   @State private var clearID = UUID()
   @State private var acknowledgments: [String: Bool] = [:]
@@ -166,7 +168,14 @@ struct InspectionView: View {
               "Step \(step + 1) of 4 · \(["Trip details","Inspection","Photographs","Review & sign"][step])"
             ).font(.caption)
           }
-          Text(draftStatus).font(.footnote).foregroundStyle(.secondary)
+          if let draftSaveError {
+            Section {
+              Text(draftSaveError).foregroundStyle(Color("FleetError"))
+              Button("Retry saving draft") { _ = persist() }.disabled(busy || loadingPhoto)
+            }
+          } else {
+            Text(draftStatus).font(.footnote).foregroundStyle(.secondary)
+          }
           if !error.isEmpty {
             Text(error).foregroundStyle(Color("FleetError")).accessibilityIdentifier(
               "workflowError")
@@ -217,12 +226,21 @@ struct InspectionView: View {
       .sheet(item: $preview) { DocumentPreview(document: $0) }
       .toolbar {
         if completed == nil && vault != nil && saved == nil {
-          Button("Save & exit") { if persist() { dismiss() } }.disabled(busy || loadingPhoto)
+          Button("Save & exit") {
+            if persist() { dismiss() } else { confirmUnsavedExit = true }
+          }.disabled(busy || loadingPhoto)
+            .alert("Leave without saving your latest changes?", isPresented: $confirmUnsavedExit) {
+              Button("Keep editing", role: .cancel) {}
+              Button("Leave inspection", role: .destructive) { dismiss() }
+            } message: {
+              Text("Only previously saved changes can be recovered when you reopen this inspection.")
+            }
         }
       }
       .interactiveDismissDisabled(completed == nil)
       .task { if vault == nil { await unlock() } }
-      .onChange(of: snapshot) { _, _ in if !unlocking && saved == nil && !finished { _ = persist() }
+      .onChange(of: snapshot) { _, _ in
+        if !unlocking && saved == nil && !finished && pendingBody == nil { _ = persist() }
       }
       .sheet(isPresented: $camera) {
         CameraCapture { data in
@@ -588,16 +606,17 @@ struct InspectionView: View {
     pendingBody = d.pendingBody
     pendingKey = d.pendingKey
   }
-  @discardableResult func persist() -> Bool {
+  @discardableResult func persist(_ draft: InspectionDraft? = nil) -> Bool {
     guard let vault, ownerSession == store.revision, store.session != nil, !finished else {
       return false
     }
     do {
-      try vault.save(snapshot)
+      try vault.save(draft ?? snapshot)
+      draftSaveError = nil
       draftStatus = "Draft saved on this device for 24 hours."
       return true
     } catch {
-      draftStatus = "Could not save the latest draft: " + error.localizedDescription
+      draftSaveError = "Could not save the latest changes on this device. " + error.localizedDescription
       return false
     }
   }
@@ -680,7 +699,8 @@ struct InspectionView: View {
   }
   func submit() async {
     guard !busy, ownerSession == store.revision, store.session != nil else { return }
-    if pendingBody == nil {
+    var prepared = snapshot
+    if prepared.pendingBody == nil {
       for index in 0...2 {
         let issue = validate(index)
         if !issue.isEmpty {
@@ -721,8 +741,8 @@ struct InspectionView: View {
           body["mileageConfirmed"] = true
           body["projectedReturnAt"] = ISO8601DateFormatter().string(from: due)
         }
-        pendingBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
-        pendingKey = UUID().uuidString
+        prepared.pendingBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
+        prepared.pendingKey = UUID().uuidString
       } catch {
         self.error = error.localizedDescription
         return
@@ -732,9 +752,17 @@ struct InspectionView: View {
     error = ""
     defer { busy = false }
     do {
-      guard persist(), let pendingBody,
-        let body = try JSONSerialization.jsonObject(with: pendingBody) as? [String: Any]
-      else { return }
+      guard let payload = prepared.pendingBody,
+        let body = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
+      else { throw FleetError(message: "Could not read the saved submission.") }
+      guard persist(prepared) else {
+        error = pendingBody == nil
+          ? "Your inspection has not been sent. Save your draft and try submitting again."
+          : "This retry has not been sent. Keep the saved submission and try again."
+        return
+      }
+      pendingBody = payload
+      pendingKey = prepared.pendingKey
       let result: TripResult = try await store.api.request(
         returning ? "/api/trips/\(trip!.id)/return" : "/api/trips/checkout", method: "POST",
         body: body, key: pendingKey)

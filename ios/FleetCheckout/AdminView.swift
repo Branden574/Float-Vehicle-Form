@@ -218,45 +218,73 @@ private struct EmailDeliveryView: View {
   @State private var reason = ""
   @State private var retrySelection: (notice: FormNotice, delivery: ReportDelivery)?
 
+  @AccessibilityFocusState private var focusedNotice: String?
+  private var entries: [FormEmailEntry] { FormEmailEntry.history(notices, trips: store.trips) }
+
   var body: some View {
-    List {
-      if !message.isEmpty { Text(message) }
-      if notices.isEmpty { Text("No form emails yet.") }
-      ForEach(notices) { notice in
-        Section {
-          Text("Trip \(notice.tripId.prefix(8)) · \(displayDate(notice.createdAt))")
-            .font(.caption).foregroundStyle(.secondary)
-          if let deliveries = notice.deliveries, !deliveries.isEmpty {
-            ForEach(deliveries) { delivery in
-              VStack(alignment: .leading, spacing: 4) {
-                Text(delivery.email)
-                Text(
-                  delivery.status == "delivered"
-                    ? "Delivered to mail server" : humanize(delivery.status))
-                Text(displayDate(delivery.updatedAt)).font(.caption).foregroundStyle(.secondary)
-                if delivery.viaLink { Text("Private download link").font(.caption) }
-                if ["failed", "bounced", "suppressed", "unknown", "delayed"].contains(
-                  delivery.status)
-                  && !["processing", "pending", "awaiting_review"].contains(notice.status)
-                {
-                  Button("Retry this recipient") {
-                    if ["unknown", "delayed"].contains(delivery.status) {
-                      reason = ""
-                      retrySelection = (notice, delivery)
-                    } else {
-                      Task { await retry(notice, delivery) }
-                    }
-                  }.disabled(busy)
+    ScrollViewReader { proxy in
+      List {
+        if !message.isEmpty { Text(message) }
+        if notices.isEmpty { Text("No form emails yet.") }
+        ForEach(entries) { entry in
+          let notice = entry.notice
+          Section {
+            if let trip = entry.trip {
+              Text(trip.vehicleSnapshot.name).font(.headline)
+              Text(trip.employeeSnapshot.name).font(.subheadline)
+            }
+            Text("Trip \(notice.tripId.prefix(8)) · \(displayDate(notice.createdAt))")
+              .font(.caption).foregroundStyle(.secondary)
+            if let deliveries = notice.deliveries, !deliveries.isEmpty {
+              ForEach(deliveries) { delivery in
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(delivery.email)
+                  Text(
+                    delivery.status == "delivered"
+                      ? "Delivered to mail server" : humanize(delivery.status))
+                  Text(displayDate(delivery.updatedAt)).font(.caption).foregroundStyle(.secondary)
+                  if delivery.viaLink { Text("Private download link").font(.caption) }
+                  if ["failed", "bounced", "suppressed", "unknown", "delayed"].contains(
+                    delivery.status)
+                    && !entry.historicalCheckout && !entry.checkoutNeedsTrip
+                    && !["processing", "pending", "awaiting_review"].contains(notice.status)
+                  {
+                    Button("Retry this recipient") {
+                      if ["unknown", "delayed"].contains(delivery.status) {
+                        reason = ""
+                        retrySelection = (notice, delivery)
+                      } else {
+                        Task { await retry(notice, delivery) }
+                      }
+                    }.disabled(busy)
+                  }
                 }
               }
+            } else {
+              Text(humanize(notice.status))
+              ForEach(notice.recipients, id: \.self) { Text($0) }
             }
-          } else {
-            Text(humanize(notice.status))
-            ForEach(notice.recipients, id: \.self) { Text($0) }
+            if let error = notice.error { Text(error).font(.footnote) }
+            if entry.historicalCheckout {
+              Text("The vehicle was returned. The check-in packet contains both completed forms.")
+                .font(.footnote)
+              if let checkInID = entry.checkInID {
+                Button("View check-in email") {
+                  proxy.scrollTo(checkInID, anchor: .top)
+                  focusedNotice = checkInID
+                }
+              }
+            } else if entry.checkoutNeedsTrip {
+              Text("Pull to refresh to check the current trip status before retrying this email.")
+                .font(.footnote)
+            }
+            if store.session?.user.role == "admin" {
+              NavigationLink("Open trip record") { TripView(tripID: notice.tripId) }
+            }
+          } header: {
+            Text(notice.title).accessibilityFocused($focusedNotice, equals: notice.id)
           }
-          if let error = notice.error { Text(error).font(.footnote) }
-        } header: {
-          Text(notice.title)
+          .id(notice.id)
         }
       }
     }
@@ -286,12 +314,14 @@ private struct EmailDeliveryView: View {
     do {
       let overview: AdminOverview = try await store.api.request("/api/admin/overview")
       notices = overview.notifications ?? []
+      if entries.contains(where: \.checkoutNeedsTrip) { await store.refresh() }
     } catch { message = error.localizedDescription }
   }
 
   private func retry(_ notice: FormNotice, _ delivery: ReportDelivery, reason: String? = nil) async
   {
-    guard !busy else { return }
+    guard !busy, let entry = entries.first(where: { $0.id == notice.id }),
+      !entry.historicalCheckout, !entry.checkoutNeedsTrip else { return }
     busy = true
     defer { busy = false }
     var body: [String: Any] = ["recipient": delivery.email]

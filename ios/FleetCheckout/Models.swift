@@ -207,6 +207,31 @@ struct FormNotice: Decodable, Identifiable {
     return "Checkout"
   }
 }
+struct FormEmailEntry: Identifiable {
+  let notice: FormNotice
+  let trip: Trip?
+  let checkInID: String?
+  let historicalCheckout: Bool
+  var id: String { notice.id }
+  var checkoutNeedsTrip: Bool { notice.stage == "checkout" && !historicalCheckout && trip == nil }
+
+  static func history(_ notices: [FormNotice], trips: [Trip]) -> [Self] {
+    let tripsByID = Dictionary(trips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let checkIns = Dictionary(
+      notices.filter { $0.stage == "return" }.map { ($0.tripId, $0.id) },
+      uniquingKeysWith: { first, _ in first })
+    let reviewedReturns = Set(notices.filter { $0.stage == "return_review" }.map(\.tripId))
+    return notices.map { notice in
+      let trip = tripsByID[notice.tripId]
+      let checkInID = checkIns[notice.tripId]
+      let returned = trip?.returnedAt != nil || trip?.status == "returned"
+        || checkInID != nil || reviewedReturns.contains(notice.tripId)
+      return Self(
+        notice: notice, trip: trip, checkInID: checkInID,
+        historicalCheckout: notice.stage == "checkout" && returned)
+    }
+  }
+}
 struct AdminOverview: Decodable {
   var inspectionReferralVehicleIds: [String]?
   var notifications: [FormNotice]?

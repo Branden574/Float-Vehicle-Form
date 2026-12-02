@@ -24,8 +24,8 @@ struct InspectionDraft: Codable, Equatable {
   let notes: String
   let photos: [FleetPhoto]
   let uploads: [QueuedInspectionPhoto]
-  let pendingBody: Data?
-  let pendingKey: String
+  var pendingBody: Data?
+  var pendingKey: String
 }
 
 /// Session-only key. Untouched draft files cannot be read after changing staff accounts.
