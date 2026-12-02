@@ -34,6 +34,9 @@ struct InspectionView: View {
   @State private var finished = false
   @State private var draftStatus = "Draft saves on this device for 24 hours."
   @State private var draftSaveError: String?
+  @State private var submissionSaveFailed = false
+  @State private var errorPresentation = 0
+  @AccessibilityFocusState private var actionErrorFocused: Bool
   @State private var confirmUnsavedExit = false
   @State private var signature = ""
   @State private var clearID = UUID()
@@ -91,6 +94,14 @@ struct InspectionView: View {
       ))
     return result
   }
+  private var actionError: String {
+    let submissionMessage = pendingBody == nil
+      ? "Your inspection has not been sent. Save your draft and try submitting again."
+      : "This retry has not been sent. Keep the saved submission and try again."
+    return [submissionSaveFailed ? submissionMessage : error, draftSaveError ?? ""]
+      .filter { !$0.isEmpty }.joined(separator: " ")
+  }
+
   private func inspectionMessage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
     ScrollView {
       VStack(spacing: 16, content: content)
@@ -156,68 +167,86 @@ struct InspectionView: View {
           Button("Back to fleet") { dismiss() }.buttonStyle(.bordered)
         }
       } else {
-        Form {
-          Section {
-            Text(vehicle.name).font(.headline)
-            Text("\(vehicle.plate) · VIN •••• \(vehicle.vinLast4)").font(.subheadline)
-            Text("\(store.session?.user.name ?? "") · \(store.session?.user.charter ?? "")").font(
-              .caption
-            ).foregroundStyle(.secondary)
-            ProgressView(value: Double(step + 1), total: 4)
-            Text(
-              "Step \(step + 1) of 4 · \(["Trip details","Inspection","Photographs","Review & sign"][step])"
-            ).font(.caption)
-          }
-          if let draftSaveError {
+        ScrollViewReader { proxy in
+          Form {
             Section {
-              Text(draftSaveError).foregroundStyle(Color("FleetError"))
-              Button("Retry saving draft") { _ = persist() }.disabled(busy || loadingPhoto)
+              Text(vehicle.name).font(.headline)
+              Text("\(vehicle.plate) · VIN •••• \(vehicle.vinLast4)").font(.subheadline)
+              Text("\(store.session?.user.name ?? "") · \(store.session?.user.charter ?? "")").font(
+                .caption
+              ).foregroundStyle(.secondary)
+              ProgressView(value: Double(step + 1), total: 4)
+              Text(
+                "Step \(step + 1) of 4 · \(["Trip details","Inspection","Photographs","Review & sign"][step])"
+              ).font(.caption)
             }
-          } else {
-            Text(draftStatus).font(.footnote).foregroundStyle(.secondary)
-          }
-          if !error.isEmpty {
-            Text(error).foregroundStyle(Color("FleetError")).accessibilityIdentifier(
-              "workflowError")
-          }
-          Group {
-            if step == 0 { tripDetails }
-            if step == 1 { inspection }
-            if step == 2 { photographSection }
-            if step == 3 { review }
-          }.disabled(busy || loadingPhoto || pendingBody != nil)
-          if pendingBody != nil {
-            Text(
-              "Submission status is uncertain. Retry the same submission to check its status."
-            ).foregroundStyle(Color("FleetWarning"))
-          }
-          Section {
-            if step < 3 {
-              Button("Continue") {
-                let issue = validate(step)
-                if issue.isEmpty {
+            if draftSaveError == nil {
+              Text(draftStatus).font(.footnote).foregroundStyle(.secondary)
+            }
+            Group {
+              if step == 0 { tripDetails }
+              if step == 1 { inspection }
+              if step == 2 { photographSection }
+              if step == 3 { review }
+            }.disabled(busy || loadingPhoto || pendingBody != nil)
+            if pendingBody != nil {
+              Text(
+                "Submission status is uncertain. Retry the same submission to check its status."
+              ).foregroundStyle(Color("FleetWarning"))
+            }
+            Section {
+              if !actionError.isEmpty {
+                Text(actionError).foregroundStyle(Color("FleetError"))
+                  .accessibilityIdentifier("workflowError")
+                  .accessibilityFocused($actionErrorFocused)
+                  .id("inspectionActionError")
+              }
+              if draftSaveError != nil {
+                Button("Retry saving draft") {
+                  if persist() {
+                    UIAccessibility.post(notification: .announcement, argument: draftStatus)
+                  } else {
+                    errorPresentation += 1
+                  }
+                }.disabled(busy || loadingPhoto)
+              }
+              if step < 3 {
+                Button("Continue") {
+                  let issue = validate(step)
+                  if issue.isEmpty {
+                    error = ""
+                    step += 1
+                  } else {
+                    error = issue
+                    errorPresentation += 1
+                  }
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color("FleetOnAccent"))
+                  .controlSize(.large).disabled(busy || loadingPhoto)
+              } else {
+                Button(
+                  busy
+                    ? "Saving…"
+                    : pendingBody != nil ? "Retry same submission" : "Sign & submit \(stage)"
+                ) {
+                  Task {
+                    await submit()
+                    if !actionError.isEmpty { errorPresentation += 1 }
+                  }
+                }.buttonStyle(.borderedProminent)
+                  .foregroundStyle(Color("FleetOnAccent")).controlSize(.large).disabled(
+                    busy || loadingPhoto)
+              }
+              if step > 0 {
+                Button("Back") {
+                  step -= 1
+                  submissionSaveFailed = false
                   error = ""
-                  step += 1
-                } else {
-                  error = issue
-                }
-              }.buttonStyle(.borderedProminent).foregroundStyle(Color("FleetOnAccent"))
-                .controlSize(.large).disabled(busy || loadingPhoto)
-            } else {
-              Button(
-                busy
-                  ? "Saving…"
-                  : pendingBody != nil ? "Retry same submission" : "Sign & submit \(stage)"
-              ) { Task { await submit() } }.buttonStyle(.borderedProminent)
-                .foregroundStyle(Color("FleetOnAccent")).controlSize(.large).disabled(
-                  busy || loadingPhoto)
+                }.disabled(busy || loadingPhoto || pendingBody != nil)
+              }
             }
-            if step > 0 {
-              Button("Back") {
-                step -= 1
-                error = ""
-              }.disabled(busy || loadingPhoto || pendingBody != nil)
-            }
+          }.onChange(of: errorPresentation) { _, _ in
+            proxy.scrollTo("inspectionActionError", anchor: .center)
+            actionErrorFocused = true
           }
         }
       }
@@ -613,6 +642,7 @@ struct InspectionView: View {
     do {
       try vault.save(draft ?? snapshot)
       draftSaveError = nil
+      submissionSaveFailed = false
       draftStatus = "Draft saved on this device for 24 hours."
       return true
     } catch {
@@ -699,6 +729,7 @@ struct InspectionView: View {
   }
   func submit() async {
     guard !busy, ownerSession == store.revision, store.session != nil else { return }
+    submissionSaveFailed = false
     var prepared = snapshot
     if prepared.pendingBody == nil {
       for index in 0...2 {
@@ -756,9 +787,7 @@ struct InspectionView: View {
         let body = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
       else { throw FleetError(message: "Could not read the saved submission.") }
       guard persist(prepared) else {
-        error = pendingBody == nil
-          ? "Your inspection has not been sent. Save your draft and try submitting again."
-          : "This retry has not been sent. Keep the saved submission and try again."
+        submissionSaveFailed = true
         return
       }
       pendingBody = payload
